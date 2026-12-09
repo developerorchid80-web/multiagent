@@ -1,4 +1,5 @@
 import "server-only";
+import { Prisma } from "@prisma/client";
 import { customerMessage } from "./white-label";
 import { agentById, defaultAgent, listAgents, splitList, type Agent } from "./agents";
 import { callsAllowed, orgEntitlement } from "./billing/entitlement";
@@ -7,7 +8,7 @@ import { loadOrg, orgKeys, type Org } from "./org";
 import { getSettings, type AppSettings } from "./settings";
 import { minutesIn, startOfDay } from "./util";
 import { createVapiCall } from "./vapi";
-import { callAllowance } from "./wallet";
+import { callAllowance, reserveCallFunds } from "./wallet";
 import { insideWindow, pickNumber, shouldDial } from "./dialer-rules";
 import { createDograhCall, dograhExternalId } from "./providers/dograh";
 import { PROVIDER_LABEL, ProviderError, isOurSide, type FailureKind, type ProviderId } from "./providers/failover";
@@ -31,7 +32,7 @@ export async function closeStaleCalls(org: Org, now = new Date()) {
   const cutoff = new Date(now.getTime() - 45 * 60_000);
   const res = await org.db.call.updateMany({
     where: { endedAt: null, startedAt: { lt: cutoff } },
-    data: { status: "ended", endedAt: now, outcome: "FAILED", endedReason: "no-end-report" },
+    data: { status: "ended", endedAt: now, outcome: "FAILED", endedReason: "no-end-report", reservation: Prisma.DbNull, billedPaise: 0, billedSeconds: 0 },
   });
   return res.count;
 }
@@ -136,7 +137,14 @@ export async function dialContact(org: Org, contactId: number, opts: { manual?: 
     data: { attempts: { increment: 1 }, lastAttemptAt: new Date(), ...(callbackDue ? { nextCallAt: null } : {}) },
   });
   if (claim.count !== 1) throw new Error("This contact is already being called.");
-  const row = await org.db.call.create({ data: { direction: "OUTBOUND", provider: providers[0], contactId, agentId: agent.id, toNumber: contact.phone, status: "queued" } as never });
+  const row = await org.db.call.create({ data: { direction: "OUTBOUND", provider: providers[0], contactId, agentId: agent.id, toNumber: contact.phone, status: "queued", llmModel: `${agent.llmProvider}/${agent.llmModel}`.slice(0, 100) } as never });
+  // Hold the money for this call atomically: parallel calls can never spend the same balance twice.
+  const held = await reserveCallFunds(org.id, row.id, allowance.maxSeconds);
+  if (!held.ok) {
+    await org.db.call.update({ where: { id: row.id }, data: { status: "ended", endedAt: new Date(), outcome: "FAILED", endedReason: "insufficient-balance", billedPaise: 0, billedSeconds: 0 } });
+    await org.db.contact.update({ where: { id: contactId }, data: { attempts: contact.attempts, lastAttemptAt: contact.lastAttemptAt, nextCallAt: contact.nextCallAt } });
+    throw new DialError(held.message, "auth");
+  }
 
   const context = {
     customerName: contact.name ?? "",
@@ -150,7 +158,7 @@ export async function dialContact(org: Org, contactId: number, opts: { manual?: 
   for (const provider of providers) {
     try {
       if (row.provider !== provider) await org.db.call.update({ where: { id: row.id }, data: { provider } });
-      const placed = await placeWith(org, provider, s, agent, contact.phone, contact.name, contact.id, context, allowance.maxSeconds);
+      const placed = await placeWith(org, provider, s, agent, contact.phone, contact.name, contact.id, context, held.maxSeconds);
       // The webhook may have attached the id already (it can be faster than this response).
       const externalId = provider === "dograh" ? dograhExternalId(org.id, placed.id) : placed.id;
       await org.db.call.updateMany({ where: { id: row.id, externalId: null }, data: { externalId } });
@@ -165,7 +173,8 @@ export async function dialContact(org: Org, contactId: number, opts: { manual?: 
     }
   }
   const reason = errors.map((x) => `${PROVIDER_LABEL[x.provider]}: ${x.message}`).join(" | ");
-  await org.db.call.update({ where: { id: row.id }, data: { status: "ended", endedAt: new Date(), outcome: "FAILED", endedReason: reason.slice(0, 80) } });
+  // Not placed: release the hold at once (if a provider did connect after all, its end report still bills it).
+  await org.db.call.update({ where: { id: row.id }, data: { status: "ended", endedAt: new Date(), outcome: "FAILED", endedReason: reason.slice(0, 80), reservation: Prisma.DbNull, billedPaise: 0, billedSeconds: 0 } });
   await emitEvent(org, "call.failed", { callId: row.id, direction: "OUTBOUND", contactId, agentId: agent.id, outcome: "FAILED", reason: customerMessage(reason, "The call could not be placed.").slice(0, 300), stage: "dial" }, `${row.id}`).catch(() => 0);
   kickAutomation();
   const ours = errors.every((x) => isOurSide(x.kind));

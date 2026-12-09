@@ -12,6 +12,10 @@ import { platformConfig, walletSummary } from "@/lib/wallet";
 import { formatPaise } from "@/lib/wallet-math";
 import { Badge, Card, CardHeader, Empty, PageTitle, Pager, Stat } from "../_components/ui";
 import { RechargeBox } from "./RechargeBox";
+import { BuyPackageForm } from "./PackagesCard";
+import { Package as PackageIcon } from "lucide-react";
+import { packageSummary } from "@/lib/billing/engine";
+import { sellerOf } from "@/lib/billing/sellers";
 import { TX_KIND, monthStart, txDescription } from "./tx";
 
 export const metadata: Metadata = { title: "Wallet & Billing" };
@@ -33,11 +37,19 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
 
   const since = monthStart(s.timezone);
   const page = Math.max(1, Math.floor(Number(sp.page)) || 1);
-  const [usage, total, rows] = await Promise.all([
-    prisma.walletTransaction.aggregate({ where: { ...mine, kind: "call", createdAt: { gte: since } }, _sum: { amountPaise: true, billedSeconds: true }, _count: true }),
+  const [usage, billedCount, total, rows] = await Promise.all([
+    prisma.walletTransaction.aggregate({ where: { ...mine, kind: { in: ["call", "resale"] }, createdAt: { gte: since } }, _sum: { amountPaise: true, billedSeconds: true } }),
+    prisma.walletTransaction.count({ where: { ...mine, kind: { in: ["call", "resale"] }, amountPaise: { lt: 0 }, createdAt: { gte: since } } }),
     prisma.walletTransaction.count({ where: mine }),
     prisma.walletTransaction.findMany({ where: mine, orderBy: { createdAt: "desc" }, skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE }),
   ]);
+  const seller = await sellerOf(user.orgId);
+  const [pkgs, forSale, billingOrg] = await Promise.all([
+    packageSummary(user.orgId),
+    seller ? prisma.package.findMany({ where: { ownerOrgId: seller, active: true, deletedAt: null }, orderBy: { pricePaise: "asc" } }) : Promise.resolve([]),
+    prisma.organization.findUnique({ where: { id: user.orgId }, select: { billingMode: true, packageOverage: true } }),
+  ]);
+  const packageMode = billingOrg?.billingMode === "package";
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const spentPaise = -(usage._sum.amountPaise ?? 0);
   const billedMinutes = Math.round((usage._sum.billedSeconds ?? 0) / 60);
@@ -98,10 +110,38 @@ export default async function BillingPage({ searchParams }: { searchParams: Prom
         </Card>
       )}
 
+      {wallet && !wallet.unbilled && (pkgs.active.length > 0 || forSale.length > 0 || packageMode) && (
+        <Card className="mb-6">
+          <CardHeader title="Minute packages" sub={packageMode ? `Your calls use package minutes${billingOrg?.packageOverage ? ", then the wallet" : " only"}` : "Package minutes are used before your wallet balance"} icon={PackageIcon}>
+            <Badge tone={packageMode ? "emerald" : "sky"}>{packageMode ? "Package billing" : "Per-minute billing"}</Badge>
+          </CardHeader>
+          {pkgs.active.length ? (
+            <ul className="mb-4 space-y-3">
+              {pkgs.active.map((p) => {
+                const pct = p.minutesTotal ? Math.min(100, Math.round((p.minutesUsed / p.minutesTotal) * 100)) : 0;
+                const days = Math.max(0, Math.ceil((p.expiresAt.getTime() - Date.now()) / 86_400_000));
+                return (
+                  <li key={p.id} className="text-sm">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span className="font-semibold">{p.name}</span>
+                      <span className="text-muted"><b className="digits text-ink">{p.minutesLeft.toLocaleString("en-IN")}</b> of {p.minutesTotal.toLocaleString("en-IN")} min left · expires in {days} day{days === 1 ? "" : "s"} ({formatDateTime(p.expiresAt, s.timezone).split(",")[0]}){p.autoRenew ? " · auto-renews" : ""}</span>
+                    </div>
+                    <div className="mt-1.5 h-2 rounded-full bg-subtle"><div className={cn("h-2 rounded-full", pct > 90 ? "bg-failed" : pct > 75 ? "bg-warning" : "bg-primary")} style={{ width: `${pct}%` }} /></div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : <p className="mb-4 text-sm text-muted">{packageMode ? "No active package: calls are paused until a package is added." : "No active package."}</p>}
+          {canPay && forSale.length > 0 && (
+            <BuyPackageForm packages={forSale.map((p) => ({ id: p.id, label: `${p.name} — ${p.minutes.toLocaleString("en-IN")} min · ${formatPaise(p.pricePaise)} · ${p.validityDays} days` }))} />
+          )}
+        </Card>
+      )}
+
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Stat label="Spent this month" value={formatPaise(spentPaise)} icon={IndianRupee} />
         <Stat label="Minutes billed this month" value={billedMinutes.toLocaleString("en-IN")} icon={Timer} />
-        <Stat label="Calls charged this month" value={usage._count.toLocaleString("en-IN")} icon={PhoneCall} />
+        <Stat label="Calls charged this month" value={billedCount.toLocaleString("en-IN")} icon={PhoneCall} />
       </div>
 
       <Card flush>

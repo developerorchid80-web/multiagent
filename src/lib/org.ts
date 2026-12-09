@@ -4,6 +4,8 @@ import { prisma } from "./db";
 import { decrypt, encrypt, randomToken } from "./crypto";
 import { getSettings, type AppSettings } from "./settings";
 import { forOrg, type TenantDb } from "./tenant";
+import { vapiAccountsFor } from "./providers/accounts";
+import { llmProviderKeys } from "./ai/registry";
 
 /** One organization as the call-handling code sees it: its id, scoped client and provider credentials. */
 export type Org = { id: number; db: TenantDb; industry: string; usePlatformKeys: boolean; publicKey: string; name: string };
@@ -43,6 +45,8 @@ export type OrgKeys = {
   vonageApiKey: string | null;
   vonageApiSecret: string | null;
   telnyxKey: string | null;
+  /** The voice-platform account (Admin → Voice accounts) the Vapi key came from; undefined = Connections key. */
+  vapiAccountId?: string;
 };
 
 const env = (k: string) => process.env[k]?.trim() || null;
@@ -84,10 +88,28 @@ export const platformOrgId = cache(async (): Promise<number | null> => {
  * enter provider keys. Only the webhook secret is per workspace (it signs that workspace's webhook URLs).
  */
 export async function orgKeys(org: Pick<Org, "usePlatformKeys">, s: AppSettings): Promise<OrgKeys> {
-  if (org.usePlatformKeys) return keysFrom(s, true);
+  if (org.usePlatformKeys) return withLlmRegistry(keysFrom(s, true));
   const pid = await platformOrgId();
   const platform = pid ? await getSettings(pid) : null;
-  return { ...keysFrom(platform, true), webhookSecret: decrypt(s.webhookSecretEnc) };
+  const base = await withLlmRegistry({ ...keysFrom(platform, true), webhookSecret: decrypt(s.webhookSecretEnc) });
+  // Multi-account Vapi (Admin → Voice accounts): the workspace's assigned / inherited / default account.
+  const [account] = await vapiAccountsFor(s.organizationId).catch(() => []);
+  if (account) return { ...base, vapiApiKey: account.apiKey, vapiPublicKey: account.publicKey ?? base.vapiPublicKey, vapiAccountId: account.id };
+  return base;
+}
+
+/** Keys saved in Admin → AI models (LlmProvider) take precedence over the Connections page keys. */
+async function withLlmRegistry(k: OrgKeys): Promise<OrgKeys> {
+  const rows = await llmProviderKeys().catch(() => ({}) as Record<string, string>);
+  return {
+    ...k,
+    openaiKey: rows.openai ?? k.openaiKey,
+    anthropicKey: rows.anthropic ?? k.anthropicKey,
+    geminiKey: rows.google ?? k.geminiKey,
+    groqKey: rows.groq ?? k.groqKey,
+    openrouterKey: rows.openrouter ?? k.openrouterKey,
+    deepseekKey: rows["deep-seek"] ?? k.deepseekKey,
+  };
 }
 
 /** The organization's webhook secret, created on first use. */

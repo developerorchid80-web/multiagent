@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { processAutomationQueue } from "@/lib/automation/deliver";
 import { chargeUnbilledCalls } from "@/lib/wallet";
+import { expirePackages } from "@/lib/billing/engine";
 import { applyRetention } from "@/lib/automation/retention";
 import { expireExports, runPendingExports } from "@/lib/exports/jobs";
 import { badSecret, blocked, requestIp } from "@/lib/rate-limit";
@@ -63,8 +64,10 @@ async function tick(req: NextRequest) {
   const retention = await applyRetention();
   // Calls that ended but were never charged (lost webhook): charge them from the provider's record.
   const charged = await chargeUnbilledCalls(50).catch(() => 0);
+  // Minute packages past their validity expire; auto-renewing ones are renewed from the wallet.
+  const packages = await expirePackages().catch(() => ({ expired: 0, renewed: 0, failedRenewals: 0 }));
   await pruneOps(30);
-  return NextResponse.json({ analyzed, deliveries: automation.processed, exportsBuilt, exportsExpired, retentionCalls: retention.calls, charged });
+  return NextResponse.json({ analyzed, deliveries: automation.processed, exportsBuilt, exportsExpired, retentionCalls: retention.calls, charged, packages });
 }
 
 export const GET = tick;

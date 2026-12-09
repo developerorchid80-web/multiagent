@@ -60,6 +60,11 @@ Field service booking · Marketing agency · General business.
 - **Website:** SEO home, 6 industry solution pages, features, AI receptionist, outbound, integrations,
   security, FAQ; JSON-LD, Open Graph, sitemap, robots and `/llms.txt` for AI search (GEO).
 
+- **SaaS hierarchy & billing engine:** Super Admin → merchants → sub-merchants (resellers set their own prices),
+  minute packages with 30-day expiry and auto-renewal, per-minute and manual billing, concurrency-safe call
+  reservations, an append-only ledger, multiple Vapi accounts with tests/assignment/fallback, an AI model
+  registry, a live real-time voice demo at `/live`, and a platform audit log. See docs/SAAS-PLATFORM.md.
+
 ## Quick start
 ```bash
 npm install

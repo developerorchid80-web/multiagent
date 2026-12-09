@@ -4,6 +4,7 @@ import { parseTransferTargets, transferDestinations } from "./transfer-targets";
 import type { Prisma } from "@prisma/client";
 import { buildModel, buildSystemPrompt, buildTranscriber, buildTurnTaking, buildVoice, firstMessage, type VoiceContext } from "./agent-config";
 import { scrub } from "./ai/llm";
+import { modelOverrides } from "./ai/registry";
 import { LLM_PROVIDERS, LLM_PROVIDER_IDS, type SecretColumn } from "./ai/providers";
 import { decrypt, sha256 } from "./crypto";
 import { agentSettings, listAgents, splitList, type Agent } from "./agents";
@@ -153,7 +154,8 @@ async function upsertAssistant(
     name,
     firstMessageMode: "assistant-speaks-first",
     firstMessage: firstMessage(cfg, a.industry, { disclosure: s.recordingDisclosure && !a.isDemo }),
-    model: buildModel(cfg, buildSystemPrompt(cfg, a.industry, knowledge, questions), { toolIds, tools: inlineTools }),
+    // Registry settings (Admin → AI models: temperature, max tokens) for this model, when it is registered.
+    model: buildModel(cfg, buildSystemPrompt(cfg, a.industry, knowledge, questions), { toolIds, tools: inlineTools, ...(await modelOverrides(a.llmProvider, a.llmModel)) }),
     voice: buildVoice(cfg, voiceCtx),
     transcriber: buildTranscriber(cfg),
     ...buildTurnTaking(),

@@ -34,7 +34,7 @@ async function main() {
 
   let org = await prisma.organization.findFirst({ where: { usePlatformKeys: true }, orderBy: { id: "asc" } });
   if (!org) {
-    org = await prisma.organization.create({ data: { name: company, industry: ind.id, publicKey: randomBytes(18).toString("base64url"), usePlatformKeys: true } });
+    org = await prisma.organization.create({ data: { name: company, industry: ind.id, publicKey: randomBytes(18).toString("base64url"), usePlatformKeys: true, kind: "platform" } });
     console.log(`✓ owner organization created: ${org.name}`);
   } else console.log(`• owner organization exists: ${org.name}`);
 

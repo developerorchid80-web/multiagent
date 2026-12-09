@@ -19,6 +19,8 @@ export const TENANT_MODELS = new Set([
   "WalletTransaction",
   // Consultations booked on calls, customer support tickets
   "Consultation", "SupportTicket",
+  // Minute packages given to a workspace
+  "PackageAssignment",
 ]);
 
 const FILTERED = new Set([

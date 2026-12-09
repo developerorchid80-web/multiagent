@@ -13,7 +13,8 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   const ip = requestIp(req.headers);
-  if (!hit(`demo-call:${ip}`, 4, 60 * 60_000)) return NextResponse.json({ error: "You have used the live demo a few times already. Please try again later." }, { status: 429 });
+  // hit() returns { ok }: the object itself is always truthy, so check .ok (the limit was never enforced before).
+  if (!hit(`demo-call:${ip}`, 4, 60 * 60_000).ok) return NextResponse.json({ error: "You have used the live demo a few times already. Please try again later." }, { status: 429 });
   let industry = "";
   try {
     industry = String(((await req.json()) as { industry?: unknown }).industry ?? "");

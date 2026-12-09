@@ -3,11 +3,17 @@ import { cache } from "react";
 import { prisma } from "../db";
 import { platformConfig } from "../wallet";
 import { entitlement, type Entitlement } from "./plans";
+import { effectiveRate } from "./engine-math";
+import { packageSummary, previewAllowance } from "./engine";
 
 const entitlementOrg = cache((organizationId: number) =>
   prisma.organization.findUnique({
     where: { id: organizationId },
-    select: { plan: true, subscriptionStatus: true, trialEndsAt: true, currentPeriodEnd: true, usePlatformKeys: true, walletPaise: true, creditLimitPaise: true, ratePaisePerMin: true },
+    select: {
+      plan: true, subscriptionStatus: true, trialEndsAt: true, currentPeriodEnd: true, usePlatformKeys: true,
+      walletPaise: true, creditLimitPaise: true, ratePaisePerMin: true,
+      parent: { select: { childRatePaisePerMin: true } },
+    },
   }),
 );
 
@@ -16,10 +22,17 @@ const entitlementOrg = cache((organizationId: number) =>
  * while its prepaid balance covers at least one billing step (see lib/wallet.ts).
  */
 export const orgEntitlement = cache(async (organizationId: number, now = new Date()): Promise<Entitlement> => {
-  const [o, cfg] = await Promise.all([entitlementOrg(organizationId), platformConfig()]);
+  const [o, cfg, pkgs] = await Promise.all([entitlementOrg(organizationId), platformConfig(), packageSummary(organizationId, now)]);
   if (!o) return entitlement({ plan: "trial", subscriptionStatus: "expired", trialEndsAt: null, currentPeriodEnd: null }, now);
-  const rate = o.ratePaisePerMin ?? cfg.defaultRatePaise;
-  return entitlement({ ...o, lowBalancePaise: cfg.lowBalancePaise, minCallPaise: Math.ceil((rate * Math.max(1, cfg.billingStepSeconds)) / 60) }, now);
+  const rate = effectiveRate(o.ratePaisePerMin, o.parent?.childRatePaisePerMin, cfg.defaultRatePaise);
+  const lowBalancePaise = pkgs.minutesLeft > 0 ? undefined : cfg.lowBalancePaise;
+  const base = entitlement({ ...o, lowBalancePaise, minCallPaise: Math.ceil((rate * Math.max(1, cfg.billingStepSeconds)) / 60) }, now);
+  if (o.usePlatformKeys) return base;
+  // The billing engine is the authority for calls: package minutes, package-only mode, a sub-merchant's
+  // merchant and money held by running calls all count.
+  const allow = await previewAllowance(organizationId, 60, {}, now);
+  if (allow.ok) return { ...base, canCall: true, state: base.state === "empty" ? "wallet" : base.state, message: base.state === "empty" ? null : base.message };
+  return { ...base, canCall: false, state: "empty", message: allow.message };
 });
 
 export class PlanRequiredError extends Error {}

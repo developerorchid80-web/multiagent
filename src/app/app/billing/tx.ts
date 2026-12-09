@@ -1,17 +1,18 @@
 import { formatPaise } from "@/lib/wallet-math";
 
 /** How a wallet row reads in the history table and the CSV export. */
-export type TxRow = { kind: string; amountPaise: number; callId: number | null; billedSeconds: number | null; ratePaisePerMin: number | null; note: string | null; reference: string | null };
+export type TxRow = { kind: string; amountPaise: number; callId: number | null; billedSeconds: number | null; ratePaisePerMin: number | null; note: string | null; reference: string | null; packageSeconds?: number | null };
 
-export const TX_KIND: Record<string, string> = { recharge: "Recharge", call: "Call", adjustment: "Adjustment", bonus: "Bonus credit", refund: "Refund" };
+export const TX_KIND: Record<string, string> = { recharge: "Recharge", call: "Call", adjustment: "Adjustment", bonus: "Bonus credit", refund: "Refund", promo: "Promotional credit", package: "Package purchase", resale: "Sub-merchant call" };
 
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
 export function txDescription(t: TxRow): string {
-  if (t.kind === "call") {
-    const parts = [`Call #${t.callId ?? "?"}`];
+  if (t.kind === "call" || t.kind === "resale") {
+    const parts = [`${t.kind === "resale" ? "Sub-merchant call" : "Call"} #${t.callId ?? "?"}`];
     if (t.billedSeconds !== null) parts.push(`${clock(t.billedSeconds)} billed`);
-    if (t.ratePaisePerMin !== null) parts.push(`at ${formatPaise(t.ratePaisePerMin)}/min`);
+    if (t.packageSeconds) parts.push(`${clock(t.packageSeconds)} from package`);
+    if (t.ratePaisePerMin !== null && t.amountPaise !== 0) parts.push(`at ${formatPaise(t.ratePaisePerMin)}/min`);
     if (t.note) parts.push(t.note);
     return parts.join(" · ");
   }

@@ -13,6 +13,7 @@ import { PROVIDER_NAME, parseAddNumberForm } from "@/lib/telephony/numbers-core"
 import { NumberSetupError, addPhoneNumber, assignPhoneNumber, provision, removePhoneNumber } from "@/lib/telephony/vapi-numbers";
 import { syncVapi } from "@/lib/vapi-sync";
 import { creditWallet } from "@/lib/wallet";
+import { modelAllowed } from "@/lib/ai/registry";
 import { formatPaise } from "@/lib/wallet-math";
 import type { ActionState } from "../actions";
 
@@ -54,14 +55,19 @@ const refresh = (orgId?: number) => {
 export async function adjustWallet(_p: ActionState, fd: FormData): Promise<ActionState> {
   const t = await target(fd);
   if ("error" in t) return fail(t.error!);
+  if (!hit(`admin-wallet:${t.admin.id}`, 20, 10 * 60_000).ok) return fail("Too many wallet adjustments in a short time. Wait a few minutes.");
   const parsed = parseAdjustment(fd);
   if (!parsed.success) return fail(issues(parsed.error));
   const d = parsed.data;
+  const rid = String(fd.get("requestId") ?? "").trim().slice(0, 60);
+  const reference = rid ? `admin:${t.admin.id}:${rid}` : `admin:${t.admin.id}:${crypto.randomUUID()}`;
   try {
-    const r = await creditWallet(t.orgId, { kind: d.kind, amountPaise: d.signedPaise, note: d.note, createdById: t.admin.id });
-    await audit(t.admin.orgId, t.admin.id, "admin.wallet_adjust", "Organization", t.orgId, { amountPaise: d.signedPaise, kind: d.kind, note: d.note, balancePaise: r.balancePaise });
+    const r = await creditWallet(t.orgId, { kind: d.kind, amountPaise: d.signedPaise, note: d.note, createdById: t.admin.id, reference });
+    if (!r.duplicate) {
+      await audit(t.admin.orgId, t.admin.id, "admin.wallet_adjust", "Organization", t.orgId, { amountPaise: d.signedPaise, kind: d.kind, note: d.note, balancePaise: r.balancePaise });
+    }
     refresh(t.orgId);
-    return ok(`${d.signedPaise > 0 ? "Added" : "Deducted"} ${formatPaise(Math.abs(d.signedPaise))}. New balance ${formatPaise(r.balancePaise)}.`);
+    return ok(r.duplicate ? "Already applied." : `${d.signedPaise > 0 ? "Added" : "Deducted"} ${formatPaise(Math.abs(d.signedPaise))}. New balance ${formatPaise(r.balancePaise)}.`);
   } catch (e) {
     return fail(e instanceof Error ? e.message : "Could not change the wallet.");
   }
@@ -98,6 +104,8 @@ export async function assignModel(_p: ActionState, fd: FormData): Promise<Action
   const parsed = parseModel(fd);
   if (!parsed.success) return fail(parsed.message);
   const { provider, model, voiceId } = parsed.data;
+  // AI models registry: a workspace limited to certain models only gets those.
+  if (!(await modelAllowed(t.orgId, provider, model))) return fail("This workspace is not allowed that model. Change its models under Admin → AI models.");
   const r = await prisma.agent.updateMany({
     where: { organizationId: t.orgId },
     data: { llmProvider: provider, llmModel: model, ...(voiceId ? { voiceProvider: "vapi", voiceId, voiceModel: null } : {}) },

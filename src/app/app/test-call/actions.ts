@@ -19,7 +19,7 @@ import { ensureWebhookSecret, loadOrg, orgKeys, type Org } from "@/lib/org";
 import { ensureCall } from "@/lib/calls";
 import { siteUrl } from "@/lib/site";
 import { vapiApi } from "@/lib/vapi";
-import { callAllowance } from "@/lib/wallet";
+import { callAllowance, reserveCallFunds } from "@/lib/wallet";
 import { logOps } from "@/lib/ops";
 
 /**
@@ -204,6 +204,8 @@ export async function startTestCall(req: { agentId?: number; quick?: QuickInputV
   if (!call.id || !call.webCallUrl) return { error: "The test call could not be started." };
   const row = await ensureCall(org, { provider: "vapi", externalId: call.id, direction: "WEB", status: "queued", assistantId: "assistantId" in target ? target.assistantId : null });
   if (row && agent && row.agentId !== agent.id) await user.db.call.update({ where: { id: row.id }, data: { agentId: agent.id } });
+  // Hold the money so a parallel call cannot spend it too (the call is already capped at allowance.maxSeconds).
+  if (row) await reserveCallFunds(user.orgId, row.id, allowance.maxSeconds, { test: true }).catch((e) => logOps("wallet", e, { orgId: user.orgId }));
   await audit(user.orgId, user.id, "test_call.start", "Agent", agent?.id ?? undefined);
   return { id: call.id, webCallUrl: call.webCallUrl, maxSeconds: allowance.maxSeconds };
 }

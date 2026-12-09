@@ -97,7 +97,8 @@ describe.skipIf(!run)("automation and exports on a real database", () => {
     mode = "fail";
     await emitEvent(org, "call.completed", { callId: 2 }, "call-2");
     const before = Date.now();
-    await processAutomationQueue(50);
+    // The queue is global and oldest-first: rows left by other test files on the same database come first.
+    await processAutomationQueue(1000);
     const failed = await org.db.automationLog.findFirst({ where: { integrationId: integ.id, event: "call.completed" } });
     expect(failed).toMatchObject({ status: "retrying", attempts: 1, responseCode: 503 });
     expect(failed!.nextAttemptAt.getTime() - before).toBeGreaterThanOrEqual(55_000);

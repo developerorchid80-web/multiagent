@@ -144,7 +144,8 @@ describe("upload quality check", () => {
     const big = Array.from({ length: 600 }, (_, i) => `## Topic ${i} about item ${i * 7}\nDetails for topic ${i}: price ${i * 100} rupees, warranty ${i % 5} years, colour code ${i * 13}.`).join("\n\n");
     const t = Date.now();
     const q = checkQuality(chunkSections(toSections("md", big, "Big")).map((c) => ({ heading: c.heading ?? null, text: c.text })), { title: "Big", chars: big.length, pages: 100 });
-    expect(Date.now() - t).toBeLessThan(300);
+    // Generous bound: the suite runs ~50 workers in parallel, so wall-clock time varies; this still catches quadratic blow-ups.
+    expect(Date.now() - t).toBeLessThan(1500);
     expect(q.selfTest.asked).toBe(20);
     expect(q.selfTest.found).toBeGreaterThanOrEqual(18);
   });

@@ -86,6 +86,8 @@ const nextConfig: NextConfig = {
       { source: "/app/billing", headers: [{ key: "Content-Security-Policy", value: cspBilling() }, { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" }] },
       // The public "Talk to the bot" demo: microphone (browser speech + Vapi voice call) on this page only.
       { source: "/demo", headers: [{ key: "Content-Security-Policy", value: csp(true) }] },
+      // The live voice demo studio: real-time Vapi web call (Daily WebRTC + microphone).
+      { source: "/live", headers: [{ key: "Content-Security-Policy", value: csp(true) }] },
       // The public landing page is indexed; the portal, sign-in and API never are.
       { source: "/app/:path*", headers: [...noindex, ...noStore] },
       { source: "/app", headers: [...noindex, ...noStore] },

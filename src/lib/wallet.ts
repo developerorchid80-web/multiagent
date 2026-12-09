@@ -6,7 +6,8 @@ import { sendEmail, emailConfigured } from "./email";
 import { siteUrl } from "./site";
 import { fetchVapiCall } from "./vapi-call-fetch";
 import { readReport } from "./call-logic";
-import { billableSeconds, chargePaise, formatPaise, maxCallSeconds, minutesLeft, spendablePaise } from "./wallet-math";
+import { billableSeconds, formatPaise, minutesLeft, spendablePaise } from "./wallet-math";
+import { effectiveRateFor, packageSummary, previewAllowance, reserveCall, settleCall, type Allowance as EngineAllowance } from "./billing/engine";
 import type { Org } from "./org";
 
 /**
@@ -29,10 +30,10 @@ const loadConfig = async () => {
 /** Platform pricing settings (one row), read once per request. */
 export const platformConfig = cache(loadConfig);
 
-type WalletOrg = { id: number; usePlatformKeys: boolean; walletPaise: number; ratePaisePerMin: number | null; creditLimitPaise: number };
+type WalletOrg = { id: number; usePlatformKeys: boolean; walletPaise: number; ratePaisePerMin: number | null; creditLimitPaise: number; billingMode: string; packageOverage: boolean };
 
 const walletOrg = cache(async (orgId: number): Promise<WalletOrg | null> => {
-  return prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, usePlatformKeys: true, walletPaise: true, ratePaisePerMin: true, creditLimitPaise: true } });
+  return prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, usePlatformKeys: true, walletPaise: true, ratePaisePerMin: true, creditLimitPaise: true, billingMode: true, packageOverage: true } });
 });
 
 export const rateFor = (o: Pick<WalletOrg, "ratePaisePerMin">, cfg: Pick<PlatformConfigRow, "defaultRatePaise">) => o.ratePaisePerMin ?? cfg.defaultRatePaise;
@@ -51,37 +52,43 @@ export type WalletSummary = {
 };
 
 export async function walletSummary(orgId: number): Promise<WalletSummary | null> {
-  const [o, cfg] = await Promise.all([walletOrg(orgId), platformConfig()]);
+  const [o, cfg, rate, pkgs] = await Promise.all([walletOrg(orgId), platformConfig(), effectiveRateFor(orgId), packageSummary(orgId)]);
   if (!o) return null;
-  const rate = rateFor(o, cfg);
   const spendable = spendablePaise(o.walletPaise, o.creditLimitPaise);
+  // Package minutes count too; in package-only mode the wallet does not pay for calls.
+  const walletPays = o.billingMode !== "package" || o.packageOverage;
+  const walletMinutes = walletPays ? minutesLeft(o.walletPaise, o.creditLimitPaise, rate) ?? 0 : 0;
+  const walletEmpty = !walletPays || spendable < Math.ceil((rate * Math.max(1, cfg.billingStepSeconds)) / 60);
   return {
     balancePaise: o.walletPaise,
     creditLimitPaise: o.creditLimitPaise,
     ratePaisePerMin: rate,
     stepSeconds: cfg.billingStepSeconds,
-    minutesLeft: o.usePlatformKeys ? null : minutesLeft(o.walletPaise, o.creditLimitPaise, rate),
+    minutesLeft: o.usePlatformKeys ? null : walletMinutes + pkgs.minutesLeft,
     lowBalancePaise: cfg.lowBalancePaise,
-    low: !o.usePlatformKeys && o.walletPaise < cfg.lowBalancePaise,
-    empty: !o.usePlatformKeys && spendable < Math.ceil((rate * Math.max(1, cfg.billingStepSeconds)) / 60),
+    // A workspace living on package minutes is not "low" just because its wallet is small.
+    low: !o.usePlatformKeys && o.walletPaise < cfg.lowBalancePaise && pkgs.minutesLeft === 0,
+    empty: !o.usePlatformKeys && walletEmpty && pkgs.minutesLeft === 0,
     unbilled: o.usePlatformKeys,
   };
 }
 
-export type Allowance = { ok: true; maxSeconds: number } | { ok: false; message: string };
+export type Allowance = EngineAllowance;
 
-/** May a new call start now, and for how long at most? `capSec` is the agent's own maximum. */
+/**
+ * May a new call start now, and for how long at most? `capSec` is the agent's own maximum. Counts package
+ * minutes, the sub-merchant's merchant, and money already held by running calls. A quick pre-check: the
+ * binding decision is reserveCall (atomic, under a row lock) once the call row exists.
+ */
 export async function callAllowance(orgId: number, capSec: number, opts: { test?: boolean } = {}): Promise<Allowance> {
-  const [o, cfg] = await Promise.all([walletOrg(orgId), platformConfig()]);
-  if (!o) return { ok: false, message: "Workspace not found." };
-  if (o.usePlatformKeys || (opts.test && !cfg.billTestCalls)) return { ok: true, maxSeconds: capSec };
-  const max = maxCallSeconds(o.walletPaise, o.creditLimitPaise, rateFor(o, cfg), cfg.billingStepSeconds, capSec);
-  if (max <= 0) return { ok: false, message: `Your wallet balance is ${formatPaise(o.walletPaise)}. Recharge your wallet to make calls.` };
-  return { ok: true, maxSeconds: max };
+  return previewAllowance(orgId, capSec, opts);
 }
 
+/** Hold the money for a call that is about to start and fix its maximum length (atomic). */
+export const reserveCallFunds = reserveCall;
+
 export type CreditInput = {
-  kind: "recharge" | "adjustment" | "bonus" | "refund";
+  kind: "recharge" | "adjustment" | "bonus" | "promo" | "refund";
   /** + adds money, − removes money (adjustments only). */
   amountPaise: number;
   /** Unique: a payment id is credited once even if the webhook and the browser both report it. */
@@ -90,24 +97,37 @@ export type CreditInput = {
   createdById?: number | null;
 };
 
-/** Add (or, for an adjustment, remove) money. Returns the new balance; `duplicate` when already credited. */
+/**
+ * Add (or, for an adjustment, remove) money. Returns the new balance; `duplicate` when already credited.
+ * A deduction is refused when it would take the balance below the workspace's allowed floor (−creditLimit),
+ * checked and applied in one statement so parallel deductions can never overdraw.
+ */
 export async function creditWallet(orgId: number, input: CreditInput): Promise<{ balancePaise: number; duplicate: boolean }> {
   if (!Number.isSafeInteger(input.amountPaise) || input.amountPaise === 0) throw new Error("Amount must be a whole number of paise, not zero.");
   if (input.kind !== "adjustment" && input.amountPaise < 0) throw new Error("Only an adjustment can remove money.");
   try {
     return await prisma.$transaction(async (tx) => {
-      const o = await tx.organization.update({ where: { id: orgId }, data: { walletPaise: { increment: input.amountPaise }, ...(input.amountPaise > 0 ? { lowBalanceNotifiedAt: null } : {}) }, select: { walletPaise: true } });
+      const rows = await tx.$queryRaw<{ walletPaise: number }[]>`
+        UPDATE "Organization" SET "walletPaise" = "walletPaise" + ${input.amountPaise}
+          ${input.amountPaise > 0 ? Prisma.sql`, "lowBalanceNotifiedAt" = NULL` : Prisma.empty}
+        WHERE "id" = ${orgId} AND (${input.amountPaise} > 0 OR "walletPaise" + ${input.amountPaise} >= -"creditLimitPaise")
+        RETURNING "walletPaise"`;
+      if (!rows.length) {
+        const exists = await tx.organization.findUnique({ where: { id: orgId }, select: { walletPaise: true } });
+        throw new Error(exists ? `Not enough balance: the wallet has ${formatPaise(exists.walletPaise)}.` : "Workspace not found.");
+      }
+      const after = Number(rows[0].walletPaise);
       await tx.walletTransaction.create({
         data: {
-          organizationId: orgId, kind: input.kind, amountPaise: input.amountPaise, balanceAfterPaise: o.walletPaise,
+          organizationId: orgId, kind: input.kind, amountPaise: input.amountPaise, balanceBeforePaise: after - input.amountPaise, balanceAfterPaise: after,
           reference: input.reference?.slice(0, 120) || null, note: input.note?.slice(0, 300) || null, createdById: input.createdById ?? null,
         },
       });
-      return { balancePaise: o.walletPaise, duplicate: false };
+      return { balancePaise: after, duplicate: false };
     });
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-      const o = await walletOrg(orgId);
+      const o = await prisma.organization.findUnique({ where: { id: orgId }, select: { walletPaise: true } });
       return { balancePaise: o?.walletPaise ?? 0, duplicate: true };
     }
     throw e;
@@ -139,28 +159,15 @@ export async function chargeCall(org: Org, callId: number): Promise<number | nul
   }
   const free = o.usePlatformKeys || (call.isTest && !cfg.billTestCalls);
   const billed = free ? 0 : billableSeconds(seconds, cfg.billingStepSeconds);
-  const rate = rateFor(o, cfg);
-  const amount = free ? 0 : chargePaise(billed, rate);
-
-  try {
-    const balance = await prisma.$transaction(async (tx) => {
-      // Claim the call first: a second charge attempt (webhook + sync + reconcile) stops here.
-      const claimed = await tx.call.updateMany({ where: { id: call.id, billedPaise: null }, data: { billedPaise: amount, billedSeconds: billed } });
-      if (claimed.count !== 1) return null;
-      if (amount === 0) return undefined;
-      const updated = await tx.organization.update({ where: { id: org.id }, data: { walletPaise: { decrement: amount } }, select: { walletPaise: true } });
-      await tx.walletTransaction.create({
-        data: { organizationId: org.id, kind: "call", amountPaise: -amount, balanceAfterPaise: updated.walletPaise, callId: call.id, billedSeconds: billed, ratePaisePerMin: rate, note: call.isTest ? "Browser test call" : null },
-      });
-      return updated.walletPaise;
-    });
-    if (balance === null) return null;
-    if (typeof balance === "number") await maybeWarnLowBalance(org.id, balance, cfg.lowBalancePaise);
-    return amount;
-  } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return null;
-    throw e;
+  // Packages first, then the wallet; a sub-merchant's merchant is billed in the same transaction.
+  const r = await settleCall(org.id, call.id, billed, { free, note: call.isTest ? "Browser test call" : null });
+  if (!r.charged) return null;
+  for (const leg of r.legs) {
+    if (leg.amountPaise <= 0) continue;
+    const after = await prisma.organization.findUnique({ where: { id: leg.orgId }, select: { walletPaise: true } });
+    if (after) await maybeWarnLowBalance(leg.orgId, after.walletPaise, cfg.lowBalancePaise);
   }
+  return r.legs.find((l) => l.orgId === org.id)?.amountPaise ?? 0;
 }
 
 /** Email the workspace owners once when the balance drops below the warning level. */

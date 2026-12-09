@@ -1,5 +1,5 @@
 import "server-only";
-import { callAllowance } from "./wallet";
+import { callAllowance, reserveCallFunds } from "./wallet";
 import { NextResponse, type NextRequest } from "next/server";
 import { ensureCall, fromVapi, onEndOfCall, onLiveTranscript, onStatusUpdate, runTool, type CallRef } from "./calls";
 import { clean, parseTranscript, readDograhPayload, readReport } from "./call-logic";
@@ -80,7 +80,9 @@ export async function vapiHook(req: NextRequest, org: Org | null) {
         const assistantId = agent.vapiAssistantId ?? (await defaultAgent(org)).vapiAssistantId;
         if (!assistantId) return json({ error: "No assistant configured. Please call again later." });
         // Prepaid wallet: an empty wallet takes no calls; otherwise the call is capped at what it pays for.
-        const allowance = await callAllowance(org.id, 900);
+        // Atomic hold on the row (parallel inbound calls cannot spend the same balance); fall back to the
+        // read-only check when the call row could not be written.
+        const allowance = row ? await reserveCallFunds(org.id, row.id, 900) : await callAllowance(org.id, 900);
         if (!allowance.ok) return json({ error: "Sorry, this line is not available right now. Please try again later." });
         return json({ assistantId, assistantOverrides: { maxDurationSeconds: allowance.maxSeconds, metadata: { orgId: org.id } } });
       }
@@ -151,7 +153,13 @@ export async function dograhHook(req: NextRequest, org: Org | null) {
     const ref: CallRef = { provider: "dograh", externalId: dograhExternalId(org.id, ev.runId), direction: ev.direction ?? "INBOUND", customerNumber: ev.phone, startedAt: ev.report.startedAt, dograhAgentUuid: ev.agentUuid };
     if (String(body.event ?? "call_ended") === "call_started") {
       await recordSuccess(org, "dograh");
+      const row = await ensureCall(org, ref);
       await onStatusUpdate(org, ref, "in-progress");
+      if (!row?.reservation) {
+        const allowance = row ? await reserveCallFunds(org.id, row.id, 900) : await callAllowance(org.id, 900);
+        if (!allowance.ok) return json({ ok: false, error: allowance.message, maxDurationSeconds: 0 });
+        return json({ ok: true, maxDurationSeconds: allowance.maxSeconds });
+      }
       return json({ ok: true });
     }
     if (!ev.report.messages.length && ev.transcriptUrl) {

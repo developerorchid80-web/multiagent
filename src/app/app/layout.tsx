@@ -8,6 +8,7 @@ import { orgEntitlement } from "@/lib/billing/entitlement";
 import { closeStaleCalls } from "@/lib/dialer";
 import { runAfterResponse } from "@/lib/automation/schedule";
 import { loadOrg } from "@/lib/org";
+import { orgKindOf } from "@/lib/hierarchy";
 import { walletSummary } from "@/lib/wallet";
 import { formatPaise } from "@/lib/wallet-math";
 import { providerHealth } from "@/lib/providers/state";
@@ -40,6 +41,7 @@ export default async function PortalLayout({ children }: { children: React.React
   const ready = health ? Object.values(health).filter((h) => h.configured && !(h.restingUntil && h.restingUntil > new Date())).length : 0;
   const status = ready > 0 ? { tone: "ok", label: "All systems operational" } : health && Object.values(health).some((h) => h.configured) ? { tone: "warn", label: "Voice service paused" } : { tone: "off", label: "Agent not connected yet" };
   const isPlatform = user.role === "SUPER_ADMIN" && Boolean(org?.usePlatformKeys);
+  const isMerchant = !isPlatform && user.role === "SUPER_ADMIN" && (await orgKindOf(user.orgId)) === "merchant";
   const balanceLabel = wallet?.unbilled ? "Platform owner" : wallet ? `Wallet ${formatPaise(wallet.balancePaise)}` : "";
   const canPay = ADMINS.includes(user.role);
   // Portal theme (glass dark by default, glass light on request), saved by the theme toggle.
@@ -55,6 +57,7 @@ export default async function PortalLayout({ children }: { children: React.React
         canManage={MANAGERS.includes(user.role)}
         isAdmin={ADMINS.includes(user.role)}
         isPlatform={isPlatform}
+        isMerchant={isMerchant}
         openTasks={openTasks}
         liveCalls={liveCalls}
         user={{ name: user.name, role: ROLE_LABELS[user.role], org: user.orgName }}

@@ -7,4 +7,7 @@ export const KIND: Record<string, { label: string; tone: Tone }> = {
   adjustment: { label: "Adjustment", tone: "amber" },
   bonus: { label: "Bonus", tone: "blue" },
   refund: { label: "Refund", tone: "blue" },
+  promo: { label: "Promo credit", tone: "violet" },
+  package: { label: "Package", tone: "emerald" },
+  resale: { label: "Sub-merchant call", tone: "indigo" },
 };

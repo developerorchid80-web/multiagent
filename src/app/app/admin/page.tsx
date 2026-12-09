@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "@/components/PortalLink";
-import { Activity, AlertTriangle, Building2, Clock, Inbox, IndianRupee, LogIn, Receipt, ShieldAlert, TrendingUp, UserCheck, Wallet } from "lucide-react";
+import { Activity, AlertTriangle, BarChart3, Building2, Clock, HeartPulse, Inbox, IndianRupee, LogIn, Megaphone, Package, PhoneCall, PhoneOff, Receipt, ShieldAlert, Store, TrendingUp, UserCheck, Wallet } from "lucide-react";
+import { callsPerDay, parseRange, platformTotals } from "@/lib/manage-queries";
+import { RangeFilter } from "../_components/RangeFilter";
 import { getLoginMetrics } from "@/lib/admin/login-metrics";
 import { activeRatio, failedLoginsElevated } from "@/lib/admin/login-math";
 import { platformOverview } from "@/lib/admin/queries";
@@ -17,9 +19,19 @@ export const dynamic = "force-dynamic";
 const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** Platform owner overview: money in (recharges), money earned (call charges), provider cost and margin. */
-export default async function AdminOverview() {
+export default async function AdminOverview({ searchParams }: { searchParams: Promise<{ range?: string; from?: string; to?: string }> }) {
   await requirePlatformAdmin();
-  const [d, lm, openTickets] = await Promise.all([platformOverview(), getLoginMetrics(), prisma.supportTicket.count({ where: { status: "open" } })]);
+  const sp = await searchParams;
+  const range = parseRange(sp);
+  const [d, lm, openTickets, tot, trend, voiceAccounts, llmProviders] = await Promise.all([
+    platformOverview(), getLoginMetrics(), prisma.supportTicket.count({ where: { status: "open" } }),
+    platformTotals(range), callsPerDay(range),
+    prisma.providerAccount.groupBy({ by: ["status"], where: { active: true }, _count: { _all: true } }),
+    prisma.llmProvider.groupBy({ by: ["status"], where: { active: true }, _count: { _all: true } }),
+  ]);
+  const vaCount = (s: string) => voiceAccounts.find((v) => v.status === s)?._count._all ?? 0;
+  const llmErr = llmProviders.find((v) => v.status === "error")?._count._all ?? 0;
+  const peak = Math.max(1, ...trend.map((t) => t.calls));
   const n = (v: number) => v.toLocaleString("en-IN");
   const failedHigh = failedLoginsElevated(lm.failedLogins24h, lm.logins24h);
   const month = d.since.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
@@ -32,6 +44,49 @@ export default async function AdminOverview() {
         <Link href="/app/admin/support?status=open" className="btn btn-ghost btn-sm" title="Open support tickets"><Inbox size={15} /> Open support tickets {openTickets > 0 ? <Badge tone="amber">{n(openTickets)}</Badge> : <span className="text-muted">0</span>}</Link>
       </PageTitle>
 
+      <section aria-labelledby="platform-totals" className="mb-8">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="platform-totals" className="text-lg font-bold">Platform · {range.label}</h2>
+          <RangeFilter path="/app/admin" current={range.key} from={sp.from} to={sp.to} />
+        </div>
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <Stat label="Merchants" value={n(tot.merchants)} hint={`${n(tot.subMerchants)} sub-merchants`} icon={Store} />
+          <Stat label="Active users" value={n(tot.activeUsers)} hint={`signed in · ${n(tot.agents)} voice agents`} icon={UserCheck} />
+          <Stat label="Calls" value={n(tot.calls)} hint={`${n(tot.talkMinutes)} talk min · ${n(tot.billedMinutes)} billed min`} icon={PhoneCall} />
+          <Stat label="Failed calls" value={n(tot.failedCalls)} hint={tot.calls ? `${Math.round((tot.failedCalls / tot.calls) * 100)}% of calls` : "—"} icon={PhoneOff} alert={tot.calls > 10 && tot.failedCalls / tot.calls > 0.25} />
+          <Stat label="Revenue" value={formatPaise(tot.revenuePaise)} hint={`calls + packages · provider cost ${usd(tot.providerCostCents)}`} icon={IndianRupee} />
+          <Stat label="Package sales" value={n(tot.packageSales)} hint={formatPaise(tot.packageSalesPaise)} icon={Package} />
+          <Stat label="Outstanding balance" value={formatPaise(tot.outstandingPaise)} hint={`${n(tot.outstandingAccounts)} workspaces below zero`} icon={Wallet} alert={tot.outstandingPaise > 0} />
+          <Stat label="Active campaigns" value={n(tot.activeCampaigns)} hint="workspaces with auto-dialing on" icon={Megaphone} />
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
+          <Card className="xl:col-span-2">
+            <CardHeader title="Calls per day" sub="Bars = calls; label = billed minutes" icon={BarChart3} />
+            {trend.length ? (
+              <div className="flex h-40 items-end gap-1" role="img" aria-label="Calls per day">
+                {trend.map((t) => (
+                  <div key={t.day} className="group relative flex-1" title={`${t.day}: ${t.calls} calls, ${t.minutes} min`}>
+                    <div className="rounded-t bg-primary/80 transition-colors group-hover:bg-primary" style={{ height: `${Math.max(3, (t.calls / peak) * 150)}px` }} />
+                  </div>
+                ))}
+              </div>
+            ) : <Empty>No calls in this period.</Empty>}
+          </Card>
+          <Card>
+            <CardHeader title="System health" sub="Live checks" icon={HeartPulse} />
+            <ul className="space-y-2 text-sm">
+              <li className="flex justify-between"><span>Voice accounts</span><span>{vaCount("ok")} ok{vaCount("error") ? <> · <Badge tone="red">{vaCount("error")} error</Badge></> : ""}{vaCount("untested") ? ` · ${vaCount("untested")} untested` : ""}</span></li>
+              <li className="flex justify-between"><span>AI providers</span><span>{llmErr ? <Badge tone="red">{llmErr} error</Badge> : <Badge tone="green">ok</Badge>}</span></li>
+              <li className="flex justify-between"><span>Backend errors</span><span>{tot.backendErrors ? <Link href="/app/admin/health" className="text-primary hover:underline">{n(tot.backendErrors)}</Link> : <Badge tone="green">none</Badge>}</span></li>
+              <li className="flex justify-between"><span>Calls via managed accounts</span><span className="digits">{n(tot.providerAccountCalls)}</span></li>
+              <li className="flex justify-between"><span>API tokens used</span><span className="digits">{n(tot.apiTokensUsed)}</span></li>
+              <li className="flex justify-between"><span>Live demo sessions</span><span className="digits">{n(tot.demoSessions)}</span></li>
+            </ul>
+          </Card>
+        </div>
+      </section>
+
+      <h2 className="mb-3 text-lg font-bold">This month</h2>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Workspaces" value={d.workspaces} hint={`${d.activeWorkspaces} active`} icon={Building2} />
         <Stat label="Recharges this month" value={formatPaise(d.rechargeMonthPaise)} hint={`${d.rechargeMonthCount} payments · ${formatPaise(d.rechargeAllPaise)} all time`} icon={Wallet} />
