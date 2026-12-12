@@ -24,16 +24,28 @@ type SR = { lang: string; continuous: boolean; interimResults: boolean; start():
 const MAX_SECONDS = 180;
 const STATUS: Record<Phase, string> = { idle: "Tap to talk", starting: "Connecting…", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking — just talk to interrupt", ended: "Conversation ended" };
 
-const FEMALE_VOICE = /swara|neerja|kalpana|heera|veena|lekha|google हिन्दी|female|zira|aria|jenny|samantha|priya|ananya/i;
-const MALE_VOICE = /madhur|prabhat|hemant|ravi|kunal|male|guy|david|mark|daniel|rishi/i;
+const FEMALE_VOICE = /swara|neerja|kalpana|heera|veena|lekha|kavya|aditi|raveena|kajal|google हिन्दी|google us english|\bfemale\b|zira|aria|jenny|samantha|priya|ananya|sonia|libby|natasha|clara/i;
+const MALE_VOICE = /madhur|prabhat|hemant|ravi|kunal|arjun|kabir|\bmale\b|guy|david|mark|daniel|rishi|ryan|william|liam|christopher|eric|roger/i;
 
 function pickVoice(lang: Lang, gender: Gender): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !window.speechSynthesis) return null;
   const all = window.speechSynthesis.getVoices();
-  const forLang = all.filter((v) => (lang === "hi" ? /^hi/i.test(v.lang) : /^en-IN/i.test(v.lang))).concat(all.filter((v) => lang === "en" && /^en/i.test(v.lang)));
+  const inLang = all.filter((v) => (lang === "hi" ? /^hi/i.test(v.lang) : /^en-IN/i.test(v.lang)));
+  const fallbackLang = all.filter((v) => (lang === "hi" ? /^hi/i.test(v.lang) : /^en/i.test(v.lang)));
   const want = gender === "female" ? FEMALE_VOICE : MALE_VOICE;
+  const avoid = gender === "female" ? MALE_VOICE : FEMALE_VOICE;
   const natural = (v: SpeechSynthesisVoice) => /natural|online|neural|google/i.test(v.name);
-  return forLang.filter((v) => want.test(v.name)).sort((a, b) => Number(natural(b)) - Number(natural(a)))[0] ?? forLang[0] ?? null;
+  const byNatural = (a: SpeechSynthesisVoice, b: SpeechSynthesisVoice) => Number(natural(b)) - Number(natural(a));
+
+  return (
+    inLang.filter((v) => want.test(v.name) && !avoid.test(v.name)).sort(byNatural)[0] ??
+    fallbackLang.filter((v) => want.test(v.name) && !avoid.test(v.name)).sort(byNatural)[0] ??
+    inLang.filter((v) => !avoid.test(v.name)).sort(byNatural)[0] ??
+    fallbackLang.filter((v) => !avoid.test(v.name)).sort(byNatural)[0] ??
+    inLang[0] ??
+    fallbackLang[0] ??
+    null
+  );
 }
 
 /** Does `heard` look like the agent's own voice coming back through the speakers? */
