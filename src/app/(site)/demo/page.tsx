@@ -7,10 +7,12 @@ import { breadcrumb, pageMetadata } from "@/lib/seo";
 import { siteUrl } from "@/lib/site";
 import { Cta, FeatureGrid, JsonLd, PageHero, Related, Section, SiteFooter, SiteHeader } from "../_ui";
 import { DemoBot, type DemoAgentInfo } from "./DemoBot";
+import { AgentStudio } from "./AgentStudio";
 
 export const metadata = pageMetadata("demo");
-// Static page, refreshed every 5 minutes (and when the owner changes a demo agent).
-export const revalidate = 300;
+// Static page, rebuilt once a day and straight away when the owner changes a demo agent (revalidatePath("/demo")).
+// It used to rebuild every 5 minutes, which used up the hosting plan's cache-write allowance.
+export const revalidate = 86400;
 
 const SHORT: Record<string, string> = {
   real_estate: "Real estate", travel: "Travel", healthcare: "Clinic", household: "Home services", field_services: "Field service", marketing: "Marketing", education: "Education",
@@ -59,9 +61,13 @@ export default async function DemoPage() {
         <PageHero
           eyebrow="Live demo · no sign-up"
           title="Talk to an AI voice agent built for your industry"
-          intro="Choose an industry and start a live call for a real-time spoken conversation. You can also try the text chat below; its optional read-aloud uses your browser's voice."
+          intro="Pick an industry and a voice, press the call button and just talk — in English, Hindi or Hinglish. Interrupt any time, ask anything, or book a consultation."
         />
+        <div className="mx-auto max-w-5xl px-4 pb-10 sm:px-6">
+          <AgentStudio />
+        </div>
         <div className="mx-auto max-w-6xl px-4 pb-4 sm:px-6">
+          <h2 className="mb-3 text-lg font-semibold">Prefer typing? Chat with the agents</h2>
           <DemoBot agents={agents} />
           <p className="mt-4 text-center text-xs text-muted">
             Example businesses for the demo. Nothing you say here is stored. The text chat uses browser speech recognition and optional device read-aloud; the live call uses the agent&apos;s configured voice.

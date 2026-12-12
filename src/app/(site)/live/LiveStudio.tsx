@@ -130,7 +130,8 @@ export function LiveStudio({ agentName, maxSeconds }: { agentName: string; maxSe
     return () => clearInterval(id);
   }, [live, maxSeconds]);
 
-  useEffect(() => transcriptEnd.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }), [lines]);
+  // Braces matter: newer browsers return a Promise from scrollIntoView, and an effect must not return one.
+  useEffect(() => { transcriptEnd.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [lines]);
 
   const finish = useCallback(() => {
     micStop.current?.();
