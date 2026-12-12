@@ -107,7 +107,7 @@ export function DemoBot({ agents, initial }: { agents: DemoAgentInfo[]; initial?
   const [state, setState] = useState<State>({ step: null, answers: {} });
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
-  const [voiceOn, setVoiceOn] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(false);
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState("");
@@ -219,6 +219,8 @@ export function DemoBot({ agents, initial }: { agents: DemoAgentInfo[]; initial?
         })}
       </div>
 
+      {agent.live && <LiveCall key={agent.industry} industry={agent.industry} agentName={agent.agentName} />}
+
       <div className="mt-5 grid gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
         <div className="glass-blue relative overflow-hidden rounded-xl p-6 text-center">
           <div aria-hidden className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-white/15 blur-2xl" />
@@ -246,7 +248,8 @@ export function DemoBot({ agents, initial }: { agents: DemoAgentInfo[]; initial?
               {listening ? <MicOff size={26} /> : <Mic size={26} />}
             </button>
             <button type="button" onClick={() => { if (voiceOn) window.speechSynthesis?.cancel(); setVoiceOn(!voiceOn); setSpeaking(false); }}
-              aria-pressed={voiceOn} aria-label={voiceOn ? "Mute the agent's voice" : "Turn the agent's voice on"}
+              aria-pressed={voiceOn} aria-label={voiceOn ? "Mute device voice preview" : "Turn on device voice preview"}
+              title="Browser voice preview; quality depends on your device"
               className="grid h-11 w-11 place-items-center rounded-full bg-white/20 text-white ring-1 ring-white/40 hover:bg-white/30">
               {voiceOn ? <Volume2 size={19} /> : <VolumeX size={19} />}
             </button>
@@ -287,12 +290,14 @@ export function DemoBot({ agents, initial }: { agents: DemoAgentInfo[]; initial?
               <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={300} placeholder={listening ? "Listening…" : `Ask ${agent.agentName} anything, or say “book”`} aria-label="Your message" className="input" />
               <button type="submit" disabled={thinking || !input.trim()} className="btn shrink-0" aria-label="Send"><Send size={16} /></button>
             </form>
+            <p className="mt-2 text-xs text-muted">
+              Browser read-aloud quality depends on your device. {agent.live ? "Start the live call above for a real-time spoken conversation." : "A live call is not available for this agent right now."}
+            </p>
             {error && <p role="alert" className="mt-2 text-sm font-semibold text-rose-700">{error}</p>}
           </div>
         </div>
       </div>
 
-      {agent.live && <LiveCall key={agent.industry} industry={agent.industry} agentName={agent.agentName} />}
     </div>
   );
 }
@@ -352,7 +357,7 @@ function LiveCall({ industry, agentName }: { industry: string; agentName: string
           <span className="grid h-11 w-11 place-items-center rounded-xl bg-ink text-white"><Sparkles size={19} /></span>
           <div>
             <p className="font-bold">Live AI voice call with {agentName}</p>
-            <p className="text-xs text-muted">The full agent (real-time voice, any question, English + Hindi), up to 3 minutes.</p>
+            <p className="text-xs text-muted">Real-time two-way voice with the agent&apos;s configured voice, in English or Hindi. Up to 3 minutes.</p>
           </div>
         </div>
         {live ? (

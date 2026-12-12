@@ -59,12 +59,12 @@ export default async function DemoPage() {
         <PageHero
           eyebrow="Live demo · no sign-up"
           title="Talk to an AI voice agent built for your industry"
-          intro="Pick an industry, tap the microphone and speak — or type. The agent answers from its business FAQ, books a visit by asking the right questions, and switches to Hindi when you do."
+          intro="Choose an industry and start a live call for a real-time spoken conversation. You can also try the text chat below; its optional read-aloud uses your browser's voice."
         />
         <div className="mx-auto max-w-6xl px-4 pb-4 sm:px-6">
           <DemoBot agents={agents} />
           <p className="mt-4 text-center text-xs text-muted">
-            Example businesses for the demo. Nothing you say here is stored. Voice input uses your browser&apos;s speech recognition; spoken replies use your device&apos;s voices.
+            Example businesses for the demo. Nothing you say here is stored. The text chat uses browser speech recognition and optional device read-aloud; the live call uses the agent&apos;s configured voice.
           </p>
         </div>
 
