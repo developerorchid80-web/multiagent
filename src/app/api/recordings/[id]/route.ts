@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getUser } from "@/lib/auth/guard";
 import { readReport } from "@/lib/call-logic";
-import { fetchVapiCall } from "@/lib/vapi-call-fetch";
+import { fetchVapiCall, fetchVapiRecordingUrl } from "@/lib/vapi-call-fetch";
 import { loadOrg } from "@/lib/org";
 import { forOrg } from "@/lib/tenant";
 
@@ -67,17 +67,28 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   const range = req.headers.get("range");
   const stored = call.recordingUrl ? safeUrl(call.recordingUrl) : null;
-  let upstream = stored ? await fetchAudio(stored, range) : null;
+  // Unsigned Vapi R2 hipaa-recordings URLs always 400 without a pre-signed query string; skip the wasted hop.
+  const isUnsignedR2 = stored ? stored.hostname.endsWith(".r2.cloudflarestorage.com") && !stored.search : false;
+  let upstream = stored && !isUnsignedR2 ? await fetchAudio(stored, range) : null;
 
-  // Missing or no longer served (expired link, the webhook never arrived): ask Vapi for the current link.
+  // Missing, unsigned R2, or expired link: ask Vapi for a short-lived signed URL or the current call link.
   if (!upstream && call.provider === "vapi" && call.externalId && call.endedAt) {
     const org = await loadOrg(user.orgId);
-    const fresh = org ? await fetchVapiCall(org, call.externalId) : null;
-    const link = fresh ? readReport(fresh).recordingUrl : null;
-    const url = link ? safeUrl(link) : null;
-    if (url) {
-      if (link !== call.recordingUrl) await db.call.update({ where: { id }, data: { recordingUrl: link } });
-      upstream = await fetchAudio(url, range);
+    if (org) {
+      const signed = await fetchVapiRecordingUrl(org, call.externalId);
+      const signedUrl = signed ? safeUrl(signed) : null;
+      if (signedUrl) upstream = await fetchAudio(signedUrl, range);
+      if (!upstream) {
+        const fresh = await fetchVapiCall(org, call.externalId);
+        const link = fresh ? readReport(fresh).recordingUrl : null;
+        const url = link ? safeUrl(link) : null;
+        if (url) {
+          if (link && link !== call.recordingUrl && link.length <= 600) {
+            await db.call.update({ where: { id }, data: { recordingUrl: link } });
+          }
+          upstream = await fetchAudio(url, range);
+        }
+      }
     }
   }
   if (!upstream) {

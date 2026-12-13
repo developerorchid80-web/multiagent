@@ -126,3 +126,28 @@ export async function vapiApi<T = unknown>(apiKey: string, method: string, path:
   }
   return j as T;
 }
+
+/**
+ * Vapi's `GET /call/{id}` returns unsigned `r2.cloudflarestorage.com/hipaa-recordings/...` URLs for
+ * private storage buckets. Calling `/call/{id}/mono-recording` (or `/stereo-recording`) with the
+ * Private API Key returns a 302 redirect to a short-lived pre-signed download URL.
+ */
+export async function vapiSignedRecordingUrl(apiKey: string, externalId: string): Promise<string | null> {
+  for (const kind of ["mono-recording", "stereo-recording"] as const) {
+    try {
+      const res = await fetch(`${BASE}/call/${encodeURIComponent(externalId)}/${kind}`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10_000),
+        redirect: "manual",
+        cache: "no-store",
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (loc && /^https:\/\//.test(loc)) return loc;
+      }
+    } catch {
+      // Try the next recording variant.
+    }
+  }
+  return null;
+}

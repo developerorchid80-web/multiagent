@@ -1,7 +1,7 @@
 import "server-only";
 import { orgKeys, type Org } from "./org";
 import { getSettings } from "./settings";
-import { vapiApi, type VapiCall } from "./vapi";
+import { vapiApi, vapiSignedRecordingUrl, type VapiCall } from "./vapi";
 
 /**
  * Read one call from Vapi with the platform key. All workspaces share the platform's Vapi account, so a call
@@ -39,4 +39,11 @@ export async function fetchVapiCall(org: Org, externalId: string): Promise<Remot
     return null;
   }
   return (await callBelongsTo(org, call)) ? call : null;
+}
+
+export async function fetchVapiRecordingUrl(org: Org, externalId: string): Promise<string | null> {
+  if (!VAPI_ID.test(externalId)) return null;
+  const key = (await orgKeys(org, await getSettings(org.id))).vapiApiKey;
+  if (!key) return null;
+  return vapiSignedRecordingUrl(key, externalId);
 }
