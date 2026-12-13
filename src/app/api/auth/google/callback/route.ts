@@ -8,7 +8,7 @@ import { SESSION_COOKIE, sessionCookieOptions } from "@/lib/auth/session";
 import { randomToken } from "@/lib/crypto";
 import { prisma } from "@/lib/db";
 import { INDUSTRY_IDS } from "@/lib/industries";
-import { hit } from "@/lib/rate-limit";
+import { hit, requestIp } from "@/lib/rate-limit";
 import { createOrganization } from "@/lib/signup";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
   const state = q.get("state") ?? "";
   if (!st || !code || !same(state, st.state)) return fail("google_expired");
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
+  const ip = requestIp(req.headers);
   let profile;
   try {
     profile = await finishGoogleAuth(code, st);

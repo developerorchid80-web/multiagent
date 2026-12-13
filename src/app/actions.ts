@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import { getUser } from "@/lib/auth/guard";
 import { getDummyHash, hashPassword, passwordProblem, verifyPassword } from "@/lib/auth/password";
 import { issueSession, safeNext } from "@/lib/auth/issue";
 import { SESSION_COOKIE, clearedSessionCookie } from "@/lib/auth/session";
@@ -11,20 +12,20 @@ import { randomToken, sha256 } from "@/lib/crypto";
 import { prisma } from "@/lib/db";
 import { emailConfigured, sendEmail } from "@/lib/email";
 import { INDUSTRY_IDS } from "@/lib/industries";
-import { hit } from "@/lib/rate-limit";
+import { hit, requestIp } from "@/lib/rate-limit";
 import { createOrganization } from "@/lib/signup";
 import { siteUrl } from "@/lib/site";
 
 export type FormState = { error?: string; ok?: string; email?: string; created?: boolean } | undefined;
 
 const WINDOW_MS = 15 * 60_000;
+const RESET_WINDOW_MS = 3_600_000;
 const emailKey = (email: string) => sha256(email).slice(0, 40);
 /** Every failed attempt costs 0.4–0.8 s extra. */
 const failureDelay = () => new Promise((r) => setTimeout(r, 400 + Math.random() * 400));
 
 async function clientIp() {
-  const h = await headers();
-  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "local";
+  return requestIp(await headers());
 }
 
 /**
@@ -38,6 +39,15 @@ async function tooManyFailures(email: string, ip: string) {
     prisma.auditLog.count({ where: { action: "login.failed", at: { gte: since }, detail: { path: ["ip"], equals: ip } } }),
   ]);
   return byEmail >= 5 || byIp >= 20;
+}
+
+async function tooManyResetRequests(email: string, ip: string) {
+  const since = new Date(Date.now() - RESET_WINDOW_MS);
+  const [byEmail, byIp] = await Promise.all([
+    prisma.auditLog.count({ where: { action: "password_reset.requested", entityId: emailKey(email), at: { gte: since } } }),
+    prisma.auditLog.count({ where: { action: "password_reset.requested", at: { gte: since }, detail: { path: ["ip"], equals: ip } } }),
+  ]);
+  return byEmail >= 5 || byIp >= 10;
 }
 
 // ---------------------------------------------------------------- sign in / out
@@ -70,6 +80,10 @@ export async function login(_prev: FormState, formData: FormData): Promise<FormS
 }
 
 export async function logout(formData?: FormData) {
+  const user = await getUser();
+  if (user) {
+    await prisma.user.update({ where: { id: user.id }, data: { sessionVersion: { increment: 1 } } });
+  }
   (await cookies()).set(SESSION_COOKIE, "", clearedSessionCookie);
   // Signing out lands on the public website. "Sign out and use another account" on the sign-in / sign-up
   // pages returns to that form instead.
@@ -129,14 +143,16 @@ export async function requestPasswordReset(_prev: FormState, formData: FormData)
   const done: FormState = { ok: "If an account exists for this email, a reset link is on its way. It works for 30 minutes." };
   if (!z.string().email().safeParse(email).success) return { error: "Enter a valid email.", email };
   const ip = await clientIp();
-  if (!hit(`reset:${ip}`, 5, 3_600_000).ok) return done;
+  const ipLimit = hit(`reset:${ip}`, 10, RESET_WINDOW_MS);
+  const emailLimit = hit(`reset:email:${emailKey(email)}`, 5, RESET_WINDOW_MS);
+  if (!ipLimit.ok || !emailLimit.ok || (await tooManyResetRequests(email, ip))) return done;
   if (!emailConfigured()) return { error: "E-mail is not set up on this server. Ask your account owner to set a new password for you in Users." };
   const user = await prisma.user.findUnique({ where: { email } });
+  await audit(user?.organizationId ?? null, user?.id ?? null, "password_reset.requested", "User", emailKey(email), { ip });
   if (user?.active) {
     const token = randomToken(32);
     await prisma.passwordResetToken.create({ data: { userId: user.id, tokenHash: sha256(token), expiresAt: new Date(Date.now() + 30 * 60_000) } });
     await sendEmail(email, "Reset your MultiVoice password", `Hello ${user.name},\n\nOpen this link to choose a new password (valid for 30 minutes):\n${siteUrl()}/reset-password?token=${token}\n\nIf you did not ask for this, ignore this email.`);
-    await audit(user.organizationId, user.id, "password.reset_requested", "User", user.id, { ip });
   } else await failureDelay();
   return done;
 }

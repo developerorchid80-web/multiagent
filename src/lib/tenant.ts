@@ -21,6 +21,8 @@ export const TENANT_MODELS = new Set([
   "Consultation", "SupportTicket",
   // Minute packages given to a workspace
   "PackageAssignment",
+  // Provider account and LLM model assignments per workspace
+  "ProviderAccountAssignment", "LlmModelAssignment",
 ]);
 
 const FILTERED = new Set([

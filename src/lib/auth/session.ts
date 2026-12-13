@@ -25,6 +25,7 @@ export async function signSession(payload: SessionPayload, ttlSeconds = SESSION_
   return new SignJWT({ org: payload.org, role: payload.role, name: payload.name, v: payload.v, typ: "session" })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
+    .setAudience("multivoice-session")
     .setIssuedAt()
     .setExpirationTime(`${ttlSeconds}s`)
     .setIssuer("multivoice")
@@ -35,7 +36,11 @@ export async function signSession(payload: SessionPayload, ttlSeconds = SESSION_
 export async function verifySession(token: string | undefined): Promise<SessionPayload | null> {
   if (!token) return null;
   try {
-    const { payload } = await jwtVerify(token, key(), { issuer: "multivoice", algorithms: ["HS256"] });
+    const { payload } = await jwtVerify(token, key(), {
+      issuer: "multivoice",
+      audience: "multivoice-session",
+      algorithms: ["HS256"],
+    });
     if (!payload.sub || typeof payload.role !== "string" || payload.typ !== "session" || typeof payload.org !== "number") return null;
     return { sub: payload.sub, org: payload.org, role: payload.role as RoleValue, name: String(payload.name ?? ""), v: Number(payload.v ?? 0) };
   } catch {

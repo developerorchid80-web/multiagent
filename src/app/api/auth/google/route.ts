@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { GOOGLE_STATE_COOKIE, GOOGLE_STATE_TTL, googleAuthConfigured, startGoogleAuth } from "@/lib/auth/google";
-import { hit } from "@/lib/rate-limit";
+import { hit, requestIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
     back.searchParams.set("error", "google_off");
     return NextResponse.redirect(back);
   }
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
+  const ip = requestIp(req.headers);
   if (!hit(`google-start:${ip}`, 30, 15 * 60_000).ok) {
     back.searchParams.set("error", "google_busy");
     return NextResponse.redirect(back);

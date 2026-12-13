@@ -25,6 +25,7 @@ import { syncVapi } from "@/lib/vapi-sync";
 import { after } from "next/server";
 import { orgEntitlement, requireEntitlement } from "@/lib/billing/entitlement";
 import { withinLimit } from "@/lib/billing/plans";
+import { hit } from "@/lib/rate-limit";
 import { logOps } from "@/lib/ops";
 
 export type ActionState = { ok?: string; error?: string; at?: number } | undefined;
@@ -605,11 +606,22 @@ export async function setMemberPassword(_p: ActionState, fd: FormData): Promise<
 export async function changeOwnPassword(_p: ActionState, fd: FormData): Promise<ActionState> {
   const me = await requireUser();
   const db = me.db;
+  const since = new Date(Date.now() - 15 * 60_000);
+  const limit = hit(`pwchange:${me.id}`, 5, 15 * 60_000);
+  const recentFailures = await prisma.auditLog.count({
+    where: { action: "password_change.failed", userId: me.id, at: { gte: since } },
+  });
+  if (!limit.ok || recentFailures >= 5) {
+    return fail("Too many attempts. Try again in 15 minutes.");
+  }
   const current = String(fd.get("current") ?? "");
   const next = String(fd.get("next") ?? "");
   const confirm = String(fd.get("confirm") ?? "");
   const user = await db.user.findUniqueOrThrow({ where: { id: me.id } });
-  if (!(await verifyPassword(current, user.passwordHash))) return fail("Current password is wrong.");
+  if (!(await verifyPassword(current, user.passwordHash))) {
+    await audit(me.orgId, me.id, "password_change.failed", "User", me.id);
+    return fail("Current password is wrong.");
+  }
   const problem = passwordProblem(next);
   if (problem) return fail(problem);
   if (next !== confirm) return fail("The new passwords do not match.");

@@ -20,12 +20,15 @@ function isSameOrigin(req: NextRequest): boolean {
 export async function POST(req: NextRequest) {
   if (!isSameOrigin(req)) return NextResponse.json({ ok: false }, { status: 403 });
   if (!hit(`live-demo-end:${requestIp(req.headers)}`, 30, 60 * 60_000).ok) return NextResponse.json({ ok: false }, { status: 429 });
-  let id = "";
+  const raw = await req.text();
+  if (Buffer.byteLength(raw, "utf8") > 16_384) return NextResponse.json({ ok: false, error: "Request body is too large." }, { status: 413 });
+  let body: { sessionId?: unknown } | null;
   try {
-    id = String(((await req.json()) as { sessionId?: unknown }).sessionId ?? "");
+    body = raw ? (JSON.parse(raw) as { sessionId?: unknown } | null) : {};
   } catch {
-    /* empty body */
+    return NextResponse.json({ ok: false, error: "Invalid JSON." }, { status: 400 });
   }
+  const id = String(body?.sessionId ?? "");
   if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ ok: false }, { status: 400 });
   await endLiveDemo(id).catch(() => undefined);
   return NextResponse.json({ ok: true });

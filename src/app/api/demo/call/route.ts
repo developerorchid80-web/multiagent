@@ -15,12 +15,15 @@ export async function POST(req: NextRequest) {
   const ip = requestIp(req.headers);
   // hit() returns { ok }: the object itself is always truthy, so check .ok (the limit was never enforced before).
   if (!hit(`demo-call:${ip}`, 4, 60 * 60_000).ok) return NextResponse.json({ error: "You have used the live demo a few times already. Please try again later." }, { status: 429 });
-  let industry = "";
+  const raw = await req.text();
+  if (Buffer.byteLength(raw, "utf8") > 16_384) return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+  let body: { industry?: unknown } | null;
   try {
-    industry = String(((await req.json()) as { industry?: unknown }).industry ?? "");
+    body = raw ? (JSON.parse(raw) as { industry?: unknown } | null) : {};
   } catch {
-    /* empty body */
+    return NextResponse.json({ error: "Invalid JSON." }, { status: 400 });
   }
+  const industry = String(body?.industry ?? "");
   if (!(DEMO_INDUSTRIES as readonly string[]).includes(industry)) return NextResponse.json({ error: "Unknown demo." }, { status: 400 });
   try {
     const call = await startDemoCall(industry);

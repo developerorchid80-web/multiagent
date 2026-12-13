@@ -22,6 +22,14 @@ const PUBLIC_API_PREFIX = ["/api/demo/"];
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  if (
+    process.env.NODE_ENV === "production" &&
+    req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() === "http"
+  ) {
+    const url = req.nextUrl.clone();
+    url.protocol = "https:";
+    return NextResponse.redirect(url, 308);
+  }
   if (SELF_AUTH_API.includes(pathname) || SELF_AUTH_PREFIX.some((p) => pathname.startsWith(p))) return NextResponse.next();
 
   // CSRF: browser requests that change data must come from this site (server actions get the same check from Next.js).
