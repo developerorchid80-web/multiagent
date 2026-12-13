@@ -26,7 +26,7 @@ export async function demoVoice(): Promise<DemoVoice> {
   try {
     const found = await demoAgents();
     if (!found) return { enabled: false, agents: {} };
-    const key = (await orgKeys(found.org, await getSettings(found.org.id))).vapiApiKey;
+    const key = (await orgKeys(found.org, await getSettings(found.org.id))).vapiPublicKey;
     if (!key) return { enabled: false, agents: {} };
     const agents: DemoVoice["agents"] = {};
     for (const r of found.rows) agents[r.industry as DemoIndustry] = { agentName: r.agentName };
@@ -42,7 +42,7 @@ export async function startDemoCall(industry: string): Promise<{ id: string; web
   const found = await demoAgents();
   const agent = found?.rows.find((r) => r.industry === industry);
   if (!found || !agent?.vapiAssistantId) return null;
-  const key = (await orgKeys(found.org, await getSettings(found.org.id))).vapiApiKey;
+  const key = (await orgKeys(found.org, await getSettings(found.org.id))).vapiPublicKey;
   if (!key) return null;
   const call = await vapiApi<{ id?: string; webCallUrl?: string }>(key, "POST", "/call/web", {
     assistantId: agent.vapiAssistantId,

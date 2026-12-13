@@ -160,8 +160,9 @@ export async function startTestCall(req: { agentId?: number; quick?: QuickInputV
   const org = await loadOrg(user.orgId);
   if (!org) return { error: "Workspace not found." };
   const s = await getSettings(user.orgId);
-  const key = (await orgKeys(org, s)).vapiApiKey;
-  if (!key) return { error: org.usePlatformKeys ? "Save the Vapi private key on the Connections page first." : "The voice service is being set up for your workspace. Please contact support." };
+  const keys = await orgKeys(org, s);
+  const key = keys.vapiPublicKey;
+  if (!key) return { error: org.usePlatformKeys ? "Save your Vapi public key on Voice Accounts or Provider Keys first." : "The voice service is being set up for your workspace. Please contact support." };
   const allowance = await callAllowance(user.orgId, 600, { test: true });
   if (!allowance.ok) return { error: allowance.message };
 

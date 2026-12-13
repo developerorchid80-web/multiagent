@@ -130,8 +130,8 @@ export async function startVoiceSample(input: { agentId: number; provider: strin
   const org = await loadOrg(user.orgId);
   if (!org) return { error: "Workspace not found." };
   const s = await getSettings(user.orgId);
-  const key = (await orgKeys(org, s)).vapiApiKey;
-  if (!key) return { error: platform ? "Save the Vapi private key on the Connections page to play samples." : "Voice samples will be available once your calling line is set up." };
+  const key = (await orgKeys(org, s)).vapiPublicKey;
+  if (!key) return { error: platform ? "Save your Vapi public key on Voice Accounts or Provider Keys to play samples." : "Voice samples will be available once your calling line is set up." };
   const agent = await user.db.agent.findUnique({ where: { id: d.agentId } });
   if (!agent) return { error: "Agent not found." };
   const settings = agentSettings(agent, s);

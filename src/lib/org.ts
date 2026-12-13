@@ -88,7 +88,12 @@ export const platformOrgId = cache(async (): Promise<number | null> => {
  * enter provider keys. Only the webhook secret is per workspace (it signs that workspace's webhook URLs).
  */
 export async function orgKeys(org: Pick<Org, "usePlatformKeys">, s: AppSettings): Promise<OrgKeys> {
-  if (org.usePlatformKeys) return withLlmRegistry(keysFrom(s, true));
+  if (org.usePlatformKeys) {
+    const base = await withLlmRegistry(keysFrom(s, true));
+    const [account] = await vapiAccountsFor(s.organizationId).catch(() => []);
+    if (account) return { ...base, vapiApiKey: account.apiKey, vapiPublicKey: account.publicKey ?? base.vapiPublicKey, vapiAccountId: account.id };
+    return base;
+  }
   const pid = await platformOrgId();
   const platform = pid ? await getSettings(pid) : null;
   const base = await withLlmRegistry({ ...keysFrom(platform, true), webhookSecret: decrypt(s.webhookSecretEnc) });

@@ -89,8 +89,11 @@ async function platformAccounts(): Promise<ResolvedVapiAccount[]> {
   if (!pid) return [];
   const accounts = await vapiAccountsFor(pid).catch(() => []);
   const s = await getSettings(pid);
-  const k = (await orgKeys({ usePlatformKeys: true }, s)).vapiApiKey;
-  return k && !accounts.some((a) => a.apiKey === k) ? [...accounts, { id: "", apiKey: k, publicKey: null, label: "Connections key" }] : accounts;
+  const k = await orgKeys({ usePlatformKeys: true }, s);
+  const withPub = accounts.map((a) => ({ ...a, publicKey: a.publicKey ?? k.vapiPublicKey }));
+  return k.vapiApiKey && !withPub.some((a) => a.apiKey === k.vapiApiKey)
+    ? [...withPub, { id: "", apiKey: k.vapiApiKey, publicKey: k.vapiPublicKey, label: "Connections key" }]
+    : withPub;
 }
 
 export const hashIp = (ip: string) => sha256(`live-demo:${process.env.AUTH_SECRET ?? ""}:${ip}`);
@@ -112,13 +115,14 @@ export async function startLiveDemo(ip: string, now = new Date()): Promise<{ ses
   if (mine >= c.perIpPerHour) throw new DemoError("You have used the live demo a few times this hour. Please try again later.", 429);
   if (today >= c.maxSessionsPerDay) throw new DemoError("The live demo has reached today's limit. Please come back tomorrow.", 429);
   const accounts = await platformAccounts();
-  if (!accounts.length) throw new DemoError("The live demo is not connected to a voice account yet.", 503);
+  const webAccounts = accounts.filter((a) => a.publicKey);
+  if (!webAccounts.length) throw new DemoError("The live demo needs a Vapi public key on the default voice account.", 503);
   // Count the session before calling out, so parallel requests cannot exceed the limits.
   const session = await prisma.liveDemoSession.create({ data: { ipHash } });
   try {
     const assistant = demoAssistant(c);
-    const { result } = await withVapiFallback(accounts, (a) =>
-      vapiApi<{ id?: string; webCallUrl?: string }>(a.apiKey, "POST", "/call/web", { assistant, roomDeleteOnUserLeaveEnabled: true }),
+    const { result } = await withVapiFallback(webAccounts, (a) =>
+      vapiApi<{ id?: string; webCallUrl?: string }>(a.publicKey!, "POST", "/call/web", { assistant, roomDeleteOnUserLeaveEnabled: true }),
     );
     if (!result.id || !result.webCallUrl) throw new DemoError("The voice platform did not return a call room.", 502);
     await prisma.liveDemoSession.update({ where: { id: session.id }, data: { vapiCallId: result.id } });
